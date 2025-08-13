@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	_ "github.com/mattn/go-sqlite3"
@@ -56,7 +57,17 @@ func main() {
 	r := chi.NewRouter()
 	Routes(handler, r)
 
+	log.Println("service running on port 9000")
 	log.Fatal(http.ListenAndServe(":9000", r))
+}
+
+type Event struct {
+	ID          string `json:"id"`
+	Title       string `json:"title" validate:"required,lte=100"`
+	Description string `json:"description"`
+	StartTime   int64  `json:"start_time"`
+	EndTime     int64  `json:"end_time"`
+	CreatedAt   int64  `json:"created_at"`
 }
 
 type Service struct {
@@ -109,12 +120,63 @@ func (h Handler) NewEventHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusCreated)
 }
 
+func (h Handler) GetAllEventsHandler(w http.ResponseWriter, r *http.Request) {
+	events, err := h.service.GetAllEvents(r.Context())
+	if err != nil {
+		log.Printf("%v\n", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	err = json.NewEncoder(w).Encode(events)
+
+	if err != nil {
+		log.Printf("cannot marshall response %v\n", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+}
+
+func (h Handler) GetEvtByIDHandler(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	event, err := h.service.GetEvent(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			log.Print("ID not found\n")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+
+		log.Printf("%v\n", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	err = json.NewEncoder(w).Encode(event)
+
+	if err != nil {
+		log.Printf("cannot marshall response %v\n", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+}
+
 func Routes(handler Handler, r chi.Router) {
 	r.Post("/events", handler.NewEventHandler)
+	r.Get("/events", handler.GetAllEventsHandler)
+	r.Get("/events/{id}", handler.GetEvtByIDHandler)
 }
 
 // DB
 //
+
+type DB struct {
+	*sql.DB
+}
 
 func newDB() (*sql.DB, error) {
 	db, err := sql.Open("sqlite3", "./events.db")
@@ -123,10 +185,6 @@ func newDB() (*sql.DB, error) {
 	}
 
 	return db, nil
-}
-
-type DB struct {
-	*sql.DB
 }
 
 func (D *DB) Save(ctx context.Context, evt Event) error {
@@ -143,26 +201,39 @@ func (D *DB) Save(ctx context.Context, evt Event) error {
 }
 
 func (D *DB) GetAll(ctx context.Context) ([]Event, error) {
-	//TODO implement me
-	panic("implement me")
+	rows, err := D.QueryContext(ctx, "select * from events")
+	if err != nil {
+		return nil, err
+	}
+
+	var res []Event
+	for rows.Next() {
+		var evt Event
+		err = rows.Scan(&evt.ID, &evt.Title, &evt.Description, &evt.StartTime, &evt.EndTime, &evt.CreatedAt)
+		if err != nil {
+			log.Printf("err during scan %v\n", err)
+			continue
+		}
+
+		res = append(res, evt)
+	}
+
+	return res, nil
 }
 
 func (D *DB) GetByID(ctx context.Context, id string) (Event, error) {
-	//TODO implement me
-	panic("implement me")
+	row := D.DB.QueryRowContext(ctx, "select * from events where id=$1", id)
+	var evt Event
+	err := row.Scan(&evt.ID, &evt.Title, &evt.Description, &evt.StartTime, &evt.EndTime, &evt.CreatedAt)
+	if err != nil {
+		return Event{}, err
+	}
+
+	return evt, nil
 }
 
 type pgDB interface {
 	Save(ctx context.Context, evt Event) error
 	GetAll(ctx context.Context) ([]Event, error)
 	GetByID(ctx context.Context, id string) (Event, error)
-}
-
-type Event struct {
-	ID          string `json:"id"`
-	Title       string `json:"title" validate:"required,lte=100"`
-	Description string `json:"description"`
-	StartTime   int64  `json:"start_time"`
-	EndTime     int64  `json:"end_time"`
-	CreatedAt   int64  `json:"created_at"`
 }
